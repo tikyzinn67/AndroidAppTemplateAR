@@ -15,13 +15,12 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.ViewModelProvider
 import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton
 import com.google.ar.core.Config
-import com.ifpr.androidapptemplatear.databinding.FragmentCameraBinding
 import io.github.sceneview.ar.ArSceneView
 import io.github.sceneview.ar.node.ArModelNode
 import io.github.sceneview.ar.node.PlacementMode
 import io.github.sceneview.math.Position
-import okio.IOException
 import java.io.File
+import java.io.IOException
 
 class CameraFragment : Fragment() {
 
@@ -33,44 +32,53 @@ class CameraFragment : Fragment() {
 
     private val CAMERA_PERMISSION_CODE = 1001
 
-    private var currentModelFile: String = "neutrofilo.glb"
+    private var currentModelFile = "neutrofilo.glb"
 
-    private var _binding: FragmentCameraBinding? = null
-
-    // This property is only valid between onCreateView and
-    // onDestroyView.
-    private val binding get() = _binding!!
+    // NOVO: sistema de pontos
+    private var pontos = 0
 
     override fun onCreateView(
         inflater: LayoutInflater,
         container: ViewGroup?,
         savedInstanceState: Bundle?
     ): View {
-        super.onCreate(savedInstanceState)
-        sharedViewModel = ViewModelProvider(requireActivity())[SharedModelViewModel::class.java]
+
+        sharedViewModel =
+            ViewModelProvider(requireActivity())[SharedModelViewModel::class.java]
+
         sharedViewModel.selectedModel.observe(viewLifecycleOwner) { path ->
             loadModel(path)
         }
 
-        val view = inflater.inflate(R.layout.fragment_camera, container, false)
+        val view = inflater.inflate(
+            R.layout.fragment_camera,
+            container,
+            false
+        )
 
-        sceneView = view.findViewById<ArSceneView?>(R.id.sceneView).apply {
+        sceneView = view.findViewById<ArSceneView>(R.id.sceneView).apply {
             lightEstimationMode = Config.LightEstimationMode.DISABLED
         }
 
         placeButton = view.findViewById(R.id.place)
 
         placeButton.setOnClickListener {
+
             placeModel()
+
+            // NOVO: interação de coleta
+            pontos += 10
+
+            Toast.makeText(
+                requireContext(),
+                "Objeto coletado! Pontos: $pontos",
+                Toast.LENGTH_SHORT
+            ).show()
         }
 
         return view
     }
 
-    override fun onDestroyView() {
-        super.onDestroyView()
-        _binding = null
-    }
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
@@ -78,7 +86,9 @@ class CameraFragment : Fragment() {
         checkCameraPermission()
     }
 
+
     private fun placeModel() {
+
         modelNode.anchor()
         modelNode.isEditable = true
         modelNode.isScaleEditable = false
@@ -86,73 +96,131 @@ class CameraFragment : Fragment() {
         sceneView.planeRenderer.isVisible = false
     }
 
+
     private fun checkCameraPermission() {
-        if (ContextCompat.checkSelfPermission(requireContext(), android.Manifest.permission.CAMERA)
-            != PackageManager.PERMISSION_GRANTED
+
+        if (ContextCompat.checkSelfPermission(
+                requireContext(),
+                android.Manifest.permission.CAMERA
+            ) != PackageManager.PERMISSION_GRANTED
         ) {
+
             ActivityCompat.requestPermissions(
                 requireActivity(),
                 arrayOf(android.Manifest.permission.CAMERA),
                 CAMERA_PERMISSION_CODE
             )
+
         } else {
             initAR()
         }
     }
 
+
     override fun onRequestPermissionsResult(
-        requestCode: Int, permissions: Array<out String>, grantResults: IntArray
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
     ) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == CAMERA_PERMISSION_CODE && grantResults.isNotEmpty() &&
+
+        super.onRequestPermissionsResult(
+            requestCode,
+            permissions,
+            grantResults
+        )
+
+        if (
+            requestCode == CAMERA_PERMISSION_CODE &&
+            grantResults.isNotEmpty() &&
             grantResults[0] == PackageManager.PERMISSION_GRANTED
         ) {
+
             initAR()
+
         } else {
-            Toast.makeText(requireContext(), "Permissão de câmera negada", Toast.LENGTH_LONG).show()
+
+            Toast.makeText(
+                requireContext(),
+                "Permissão de câmera negada",
+                Toast.LENGTH_LONG
+            ).show()
         }
     }
+
 
     private fun initAR() {
         loadModel(currentModelFile)
     }
 
+
     private fun loadModel(fileName: String) {
+
         try {
             sceneView.removeChild(modelNode)
         } catch (e: Exception) {
 
         }
 
-        modelNode = ArModelNode(sceneView.engine, PlacementMode.INSTANT).apply {
+
+        modelNode = ArModelNode(
+            sceneView.engine,
+            PlacementMode.INSTANT
+        ).apply {
+
             loadModelGlbAsync(
-                glbFileLocation = getFilePath(requireContext(),fileName),
-                centerOrigin = Position(0f,0f,1f),
+                glbFileLocation = getFilePath(
+                    requireContext(),
+                    fileName
+                ),
+                centerOrigin = Position(
+                    0f,
+                    0f,
+                    1f
+                )
 
             ) {
+
                 sceneView.planeRenderer.isVisible = true
             }
-            // Permitir interação com o modelo
+
+
             isEditable = true
             isScaleEditable = false
-
         }
+
 
         sceneView.addChild(modelNode)
     }
 
-    private fun getFilePath(context: Context?, fileName: String): String {
+
+    private fun getFilePath(
+        context: Context?,
+        fileName: String
+    ): String {
+
         try {
-            context?.assets?.open(fileName)?.close() // Tenta abrir o arquivo dos assets
-            return fileName // Se abrir sem erro, presume-se que está nos assets
+
+            context?.assets?.open(fileName)?.close()
+
+            return fileName
+
         } catch (e: IOException) {
-            // Arquivo não encontrado nos assets, agora vamos procurar no filesDir
-            val internalFile = File(context?.filesDir, fileName)
+
+            val internalFile =
+                File(
+                    context?.filesDir,
+                    fileName
+                )
+
             if (internalFile.exists()) {
-                return  Uri.fromFile(internalFile).toString()
+
+                return Uri.fromFile(internalFile).toString()
+
             } else {
-                return "Arquivo não encontrado em assets nem em filesDir: $fileName"
+
+                return "Arquivo não encontrado: $fileName"
             }
         }
     }
+
 }
