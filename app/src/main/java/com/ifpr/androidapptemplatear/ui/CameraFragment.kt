@@ -3,6 +3,8 @@ package com.ifpr.androidapptemplatear.ui
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -11,9 +13,11 @@ import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.Preview
@@ -58,14 +62,17 @@ class CameraFragment : Fragment() {
         private const val CAMERA_TIMEOUT_MS = 8000L
     }
 
-    private val localizacaoController = LocalizacaoController(this)
-
     private var mode = Mode.CHECKING
 
     private var container: FrameLayout? = null
     private var placeButton: ExtendedFloatingActionButton? = null
     private var statusText: TextView? = null
+    private var hudPanel: LinearLayout? = null
     private var overlay: View? = null
+
+    // Elementos da tela de Game Over
+    private var gameOverOverlay: FrameLayout? = null
+    private var gameOverScoreText: TextView? = null
 
     private var sceneView: SceneView? = null
     private var arView: ARSceneView? = null
@@ -81,6 +88,7 @@ class CameraFragment : Fragment() {
     private var availabilityJob: Job? = null
     private var arWatchdogJob: Job? = null
     private var cameraWatchdogJob: Job? = null
+    private var battleJob: Job? = null
 
     private var generation = 0
     private var modelGeneration = 0
@@ -89,7 +97,12 @@ class CameraFragment : Fragment() {
     private var arTracking = false
     private var cameraStreaming = false
 
-    private var currentModelFile = "neutrofilo.glb"
+    private var currentModelFile = ""
+
+    private var pontos = 0
+    private var poderBatalha = 50
+    private var batalhaAtiva = false
+    private var batalhaEncerrada = false
 
     private lateinit var sharedViewModel: SharedModelViewModel
 
@@ -135,11 +148,8 @@ class CameraFragment : Fragment() {
             ]
 
         val selectedModel = sharedViewModel.selectedModel.value
-
         if (!selectedModel.isNullOrBlank()) {
             currentModelFile = selectedModel
-        } else {
-            sharedViewModel.selectModel(currentModelFile)
         }
 
         sharedViewModel.selectedModel.observe(viewLifecycleOwner) { path ->
@@ -150,46 +160,144 @@ class CameraFragment : Fragment() {
         }
 
         placeButton?.setOnClickListener {
-            when (mode) {
-                Mode.AR -> placeModel()
-
-                Mode.CAMERA,
-                Mode.STATIC -> {
-                    startPreview(useCamera = mode == Mode.CAMERA)
+            if (mode == Mode.AR && anchorNode == null) {
+                placeModel()
+                if (anchorNode != null) {
+                    placeButton?.text = "Atacar! (50%)"
                 }
+                return@setOnClickListener
+            }
 
-                Mode.CHECKING -> Unit
+            if (modelNode == null || batalhaEncerrada) {
+                return@setOnClickListener
+            }
+
+            if (!batalhaAtiva) {
+                iniciarBatalha()
+            }
+
+            // Aumenta o poder sem dar zoom no modelo
+            poderBatalha = (poderBatalha + 10).coerceAtMost(100)
+
+            if (poderBatalha >= 100) {
+                finalizarBatalha(venceu = true)
+            } else {
+                atualizarStatusBatalha()
             }
         }
 
         checkAvailability()
+    }
 
-        val parent = container?.parent as? ViewGroup
+    private fun iniciarBatalha() {
+        batalhaAtiva = true
+        battleJob?.cancel()
 
-        if (parent != null) {
-            localizacaoController.conectar(parent) { arquivo ->
-                sharedViewModel.selectModel(arquivo)
+        battleJob = viewLifecycleOwner.lifecycleScope.launch {
+            while (isActive && batalhaAtiva && !batalhaEncerrada) {
+                delay(80L)
+
+                if (!batalhaAtiva || batalhaEncerrada) break
+
+                poderBatalha = (poderBatalha - 8).coerceAtLeast(0)
+
+                if (poderBatalha <= 0) {
+                    finalizarBatalha(venceu = false)
+                } else {
+                    atualizarStatusBatalha()
+                }
             }
-
-            placeButton?.bringToFront()
         }
+    }
+
+    private fun atualizarStatusBatalha() {
+        val barraVoce = "█".repeat(poderBatalha / 10)
+        val barraBicho = "░".repeat(10 - (poderBatalha / 10))
+        statusText?.text = "Pontos: $pontos | Duelo: [$barraVoce$barraBicho] $poderBatalha%"
+        placeButton?.text = "CLIQUE RÁPIDO! ($poderBatalha%)"
+        overlay?.bringToFront()
+        placeButton?.bringToFront()
+    }
+
+    private fun finalizarBatalha(venceu: Boolean) {
+        batalhaAtiva = false
+        batalhaEncerrada = true
+        battleJob?.cancel()
+
+        if (venceu) {
+            pontos += 10
+            removeModel()
+            statusText?.text = "Você eliminou o demonio! +10 pts | Total: $pontos pts"
+            placeButton?.apply {
+                text = "Vitória! (+10 pts)"
+                isEnabled = false
+            }
+            Toast.makeText(requireContext(), "Você eliminou o demonio! +10 pontos", Toast.LENGTH_SHORT).show()
+            overlay?.bringToFront()
+            placeButton?.bringToFront()
+        } else {
+            mostrarGameOver()
+        }
+    }
+
+    private fun mostrarGameOver() {
+        // Esconde a cena 3D e o botão para não vazar na frente da tela de Game Over
+        container?.visibility = View.INVISIBLE
+        hudPanel?.visibility = View.GONE
+        placeButton?.visibility = View.GONE
+
+        gameOverScoreText?.text = "$pontos PONTOS"
+        gameOverOverlay?.visibility = View.VISIBLE
+        gameOverOverlay?.bringToFront()
+    }
+
+    private fun renascer() {
+        gameOverOverlay?.visibility = View.GONE
+        container?.visibility = View.VISIBLE
+        hudPanel?.visibility = View.VISIBLE
+        placeButton?.visibility = View.VISIBLE
+
+        pontos = 0
+        poderBatalha = 50
+        batalhaAtiva = false
+        batalhaEncerrada = false
+
+        statusText?.text = "Pontos: 0 | Clique rápido para vencer o duelo!"
+        placeButton?.apply {
+            text = "Atacar! (50%)"
+            isEnabled = modelNode != null
+        }
+
+        overlay?.bringToFront()
+        placeButton?.bringToFront()
     }
 
     private fun createControls() {
         val parent = container?.parent as? ViewGroup ?: return
 
-        val layer = FrameLayout(requireContext())
+        val layer = FrameLayout(requireContext()).apply {
+            elevation = dp(16).toFloat()
+        }
+
+        val hudBackground = GradientDrawable().apply {
+            setColor(Color.argb(210, 20, 24, 30))
+            cornerRadius = dp(14).toFloat()
+            setStroke(dp(1), Color.argb(90, 255, 255, 255))
+        }
 
         val panel = LinearLayout(requireContext()).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            setBackgroundColor(Color.argb(190, 25, 30, 35))
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            background = hudBackground
         }
+        hudPanel = panel
 
         statusText = TextView(requireContext()).apply {
-            text = "Preparando visualização…"
-            textSize = 13f
-            setTextColor(Color.WHITE)
+            text = "Pontos: 0 | Selecione um demônio para lutar!"
+            textSize = 14f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.rgb(255, 215, 64))
+            gravity = Gravity.CENTER
         }
 
         panel.addView(statusText)
@@ -199,13 +307,157 @@ class CameraFragment : Fragment() {
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM
+                Gravity.TOP
             ).apply {
-                leftMargin = dp(12)
-                rightMargin = dp(12)
-                bottomMargin = dp(85)
+                leftMargin = dp(16)
+                rightMargin = dp(16)
+                topMargin = dp(16)
             }
         )
+
+        // Fundo escuro da tela de Game Over
+        val gameOverBackdrop = FrameLayout(requireContext()).apply {
+            setBackgroundColor(Color.rgb(18, 12, 16))
+            visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+            elevation = dp(24).toFloat()
+        }
+
+        // Cartão central estilizado
+        val cardBackground = GradientDrawable().apply {
+            setColor(Color.rgb(32, 22, 28))
+            cornerRadius = dp(24).toFloat()
+            setStroke(dp(2), Color.rgb(220, 53, 69))
+        }
+
+        val card = LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            background = cardBackground
+            setPadding(dp(28), dp(36), dp(28), dp(36))
+            elevation = dp(12).toFloat()
+        }
+
+        val iconeMorte = TextView(requireContext()).apply {
+            text = "💀"
+            textSize = 48f
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, dp(8))
+        }
+
+        val tituloGameOver = TextView(requireContext()).apply {
+            text = "GAME OVER"
+            textSize = 32f
+            letterSpacing = 0.08f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.rgb(255, 75, 92))
+            gravity = Gravity.CENTER
+        }
+
+        val subtituloGameOver = TextView(requireContext()).apply {
+            text = "O demônio foi mais rápido que você!"
+            textSize = 15f
+            setTextColor(Color.rgb(210, 210, 220))
+            gravity = Gravity.CENTER
+            setPadding(0, dp(8), 0, dp(24))
+        }
+
+        val scoreBadgeBackground = GradientDrawable().apply {
+            setColor(Color.argb(120, 0, 0, 0))
+            cornerRadius = dp(12).toFloat()
+        }
+
+        val scoreBox = LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            background = scoreBadgeBackground
+            setPadding(dp(24), dp(12), dp(24), dp(12))
+        }
+
+        val scoreLabel = TextView(requireContext()).apply {
+            text = "PONTUAÇÃO FINAL"
+            textSize = 11f
+            letterSpacing = 0.1f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.rgb(160, 165, 175))
+            gravity = Gravity.CENTER
+        }
+
+        val scoreFinal = TextView(requireContext()).apply {
+            text = "0 PONTOS"
+            textSize = 22f
+            setTypeface(null, Typeface.BOLD)
+            setTextColor(Color.rgb(255, 215, 64))
+            gravity = Gravity.CENTER
+            setPadding(0, dp(4), 0, 0)
+        }
+        gameOverScoreText = scoreFinal
+
+        scoreBox.addView(scoreLabel)
+        scoreBox.addView(scoreFinal)
+
+        val btnBackground = GradientDrawable().apply {
+            setColor(Color.rgb(220, 53, 69))
+            cornerRadius = dp(50).toFloat()
+        }
+
+        val btnRenascer = Button(requireContext()).apply {
+            text = "RENASCER"
+            textSize = 16f
+            letterSpacing = 0.06f
+            setTypeface(null, Typeface.BOLD)
+            background = btnBackground
+            setTextColor(Color.WHITE)
+            setPadding(dp(40), dp(14), dp(40), dp(14))
+            elevation = dp(6).toFloat()
+            setOnClickListener {
+                renascer()
+            }
+        }
+
+        card.addView(iconeMorte)
+        card.addView(tituloGameOver)
+        card.addView(subtituloGameOver)
+        card.addView(
+            scoreBox,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(28)
+            }
+        )
+        card.addView(
+            btnRenascer,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        gameOverBackdrop.addView(
+            card,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+            ).apply {
+                leftMargin = dp(28)
+                rightMargin = dp(28)
+            }
+        )
+
+        layer.addView(
+            gameOverBackdrop,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+
+        gameOverOverlay = gameOverBackdrop
+        overlay = layer
 
         parent.addView(
             layer,
@@ -215,16 +467,10 @@ class CameraFragment : Fragment() {
             )
         )
 
-        overlay = layer
-
         parent.findViewById<View>(R.id.titleImage)?.bringToFront()
         placeButton?.bringToFront()
     }
 
-    /**
-     * Identificação por características comuns de emuladores.
-     * Por escolha deste aplicativo, eles iniciam sem ARCore.
-     */
     private fun isEmulator(): Boolean {
         return Build.FINGERPRINT.startsWith("generic") ||
                 Build.FINGERPRINT.startsWith("unknown") ||
@@ -242,7 +488,6 @@ class CameraFragment : Fragment() {
     private fun checkAvailability() {
         availabilityJob?.cancel()
 
-        // Não tenta iniciar ARCore no emulador.
         if (isEmulator()) {
             requestMode(useAr = false)
             return
@@ -327,8 +572,6 @@ class CameraFragment : Fragment() {
 
         val expected = generation
 
-        statusText?.text = "Aponte para uma mesa ou para o chão."
-
         placeButton?.apply {
             text = "Posicionar"
             isEnabled = false
@@ -369,7 +612,7 @@ class CameraFragment : Fragment() {
                         frame.camera.trackingState ==
                                 TrackingState.TRACKING
 
-                    if (anchorNode == null) {
+                    if (anchorNode == null && modelNode != null) {
                         placementHit =
                             if (
                                 arTracking &&
@@ -391,18 +634,8 @@ class CameraFragment : Fragment() {
                                 null
                             }
 
-                        val ready =
-                            placementHit != null &&
-                                    modelNode != null
-
+                        val ready = placementHit != null
                         placeButton?.isEnabled = ready
-
-                        statusText?.text =
-                            if (ready) {
-                                "Superfície encontrada. Toque em Posicionar."
-                            } else {
-                                "Mova o aparelho devagar sobre uma superfície."
-                            }
                     }
                 }
             }
@@ -410,6 +643,8 @@ class CameraFragment : Fragment() {
             ar.lifecycle = viewLifecycleOwner.lifecycle
 
             host.addView(ar, fullSize())
+            overlay?.bringToFront()
+            placeButton?.bringToFront()
 
             startArWatchdog(expected)
             loadModel()
@@ -419,11 +654,6 @@ class CameraFragment : Fragment() {
         }
     }
 
-    /**
-     * Troca automaticamente quando o ARCore não consegue rastrear.
-     * Conta somente o tempo em que a tela está em primeiro plano.
-     * A ausência de uma superfície, sozinha, não provoca a troca.
-     */
     private fun startArWatchdog(expected: Int) {
         arWatchdogJob?.cancel()
 
@@ -471,14 +701,8 @@ class CameraFragment : Fragment() {
         mode = if (useCamera) Mode.CAMERA else Mode.STATIC
 
         placeButton?.apply {
-            text = "Centralizar"
+            text = "Selecione um modelo"
             isEnabled = false
-        }
-
-        statusText?.text = if (useCamera) {
-            "Modelo sobre a câmera, sem fixação no ambiente."
-        } else {
-            "Visualização 3D sem câmera."
         }
 
         host.setBackgroundColor(Color.rgb(45, 55, 65))
@@ -509,6 +733,8 @@ class CameraFragment : Fragment() {
             sceneView = scene
 
             host.addView(scene, fullSize())
+            overlay?.bringToFront()
+            placeButton?.bringToFront()
 
             loadModel()
 
@@ -526,7 +752,6 @@ class CameraFragment : Fragment() {
         val expected = generation
         val owner = viewLifecycleOwner
 
-        // O prazo também cobre a obtenção do CameraProvider.
         startCameraWatchdog(expected)
 
         try {
@@ -645,25 +870,36 @@ class CameraFragment : Fragment() {
 
     private fun loadModel() {
         val scene = sceneView ?: return
-        val location = modelLocation(currentModelFile)
 
-        if (location == null) {
-            statusText?.text =
-                "Modelo não encontrado: $currentModelFile"
+        gameOverOverlay?.visibility = View.GONE
+        container?.visibility = View.VISIBLE
+        hudPanel?.visibility = View.VISIBLE
+        placeButton?.visibility = View.VISIBLE
 
-            placeButton?.isEnabled = false
+        if (currentModelFile.isBlank()) {
+            statusText?.text = "Pontos: $pontos | Selecione um demônio para lutar!"
             return
         }
 
+        val location = modelLocation(currentModelFile)
+
+        if (location == null) {
+            statusText?.text = "Modelo não encontrado: $currentModelFile"
+            return
+        }
+
+        battleJob?.cancel()
         loadJob?.cancel()
         removeModel()
+
+        poderBatalha = 50
+        batalhaAtiva = false
+        batalhaEncerrada = false
 
         val expected = generation
         val expectedModel = ++modelGeneration
         val isAr = mode == Mode.AR
         val fileName = currentModelFile
-
-        placeButton?.isEnabled = false
 
         loadJob = viewLifecycleOwner.lifecycleScope.launch {
             try {
@@ -689,12 +925,17 @@ class CameraFragment : Fragment() {
                     centerOrigin = Position(0f, 0f, 0f)
                 )
 
-                node.isEditable = true
+                // Mantém o modelo com tamanho fixo (sem zoom ao clicar/tocar)
+                node.isEditable = false
                 modelNode = node
 
                 if (!isAr) {
                     scene.addChildNode(node)
-                    placeButton?.isEnabled = true
+                    statusText?.text = "Pontos: $pontos | Clique rápido para vencer o duelo!"
+                    placeButton?.apply {
+                        text = "Atacar! (50%)"
+                        isEnabled = true
+                    }
                 }
 
             } catch (e: CancellationException) {
@@ -704,8 +945,7 @@ class CameraFragment : Fragment() {
                     expected == generation &&
                     expectedModel == modelGeneration
                 ) {
-                    statusText?.text =
-                        "Erro ao carregar: $fileName"
+                    statusText?.text = "Erro ao carregar: $fileName"
                 }
             }
         }
@@ -713,12 +953,6 @@ class CameraFragment : Fragment() {
 
     private fun placeModel() {
         val ar = arView ?: return
-
-        if (anchorNode != null) {
-            loadModel()
-            return
-        }
-
         val hit = placementHit ?: return
         val model = modelNode ?: return
 
@@ -735,15 +969,14 @@ class CameraFragment : Fragment() {
             placementHit = null
 
             placeButton?.apply {
-                text = "Reposicionar"
+                text = "Atacar! (50%)"
                 isEnabled = true
             }
 
-            statusText?.text = "Objeto posicionado no ambiente."
+            statusText?.text = "Pontos: $pontos | Clique rápido para vencer o duelo!"
 
         } catch (_: Exception) {
-            statusText?.text =
-                "Não foi possível posicionar. Tente outra superfície."
+            statusText?.text = "Não foi possível posicionar. Tente outra superfície."
         }
     }
 
@@ -789,15 +1022,14 @@ class CameraFragment : Fragment() {
 
         anchorNode = null
         placementHit = null
-
-        if (mode == Mode.AR) {
-            placeButton?.text = "Posicionar"
-        }
     }
 
     private fun clearScene() {
         generation++
         modelGeneration++
+
+        battleJob?.cancel()
+        battleJob = null
 
         arWatchdogJob?.cancel()
         arWatchdogJob = null
@@ -845,6 +1077,9 @@ class CameraFragment : Fragment() {
     }
 
     override fun onDestroyView() {
+        battleJob?.cancel()
+        battleJob = null
+
         availabilityJob?.cancel()
         availabilityJob = null
 
@@ -855,6 +1090,9 @@ class CameraFragment : Fragment() {
         }
 
         overlay = null
+        hudPanel = null
+        gameOverOverlay = null
+        gameOverScoreText = null
         statusText = null
         placeButton = null
         container = null
