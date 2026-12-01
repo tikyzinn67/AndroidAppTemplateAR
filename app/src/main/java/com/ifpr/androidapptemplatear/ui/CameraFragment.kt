@@ -182,7 +182,13 @@ class CameraFragment : Fragment() {
             if (poderBatalha >= 100) {
                 finalizarBatalha(venceu = true)
             } else {
-                atualizarStatusBatalha()
+                val tela = android.content.Intent(
+                    requireContext(), GameOverActivity::class.java
+                )
+                tela.putExtra("motivo", "O demônio foi mais rápido que você!")
+                tela.putExtra("pontos", pontos)
+                startActivity(tela)
+                requireActivity().finish()
             }
         }
 
